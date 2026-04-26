@@ -68,9 +68,39 @@ async function waitForMcp() {
 // 3. Tạo proxy server
 function startProxy() {
   const server = http.createServer((req, res) => {
+    // Health check & info endpoints - không proxy vào MCP
+    if (req.url === '/health' || req.url === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', mcp: 'running' }));
+      return;
+    }
+    if (req.url === '/' || req.url === '/index.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html>
+<html><head><title>Playwright MCP Server</title></head>
+<body style="font-family:sans-serif;max-width:600px;margin:40px auto;padding:20px">
+<h1>Playwright MCP Server</h1>
+<p>Server is running. This is an MCP API server, not a website.</p>
+<h3>Endpoints:</h3>
+<ul>
+  <li><code>/sse</code> - Legacy SSE transport (cho Claude Desktop)</li>
+  <li><code>/mcp</code> - Streamable HTTP transport (mới)</li>
+  <li><code>/health</code> - Health check</li>
+</ul>
+<p>Cấu hình trong claude_desktop_config.json với URL <code>/sse</code>.</p>
+</body></html>`);
+      return;
+    }
+
+    console.log(`[wrapper] ${req.method} ${req.url}`);
+
     const headers = { ...req.headers };
     // QUAN TRỌNG: rewrite Host header để bypass localhost-only check
     headers.host = `${INTERNAL_HOST}:${INTERNAL_PORT}`;
+    // Loại bỏ headers có thể gây vấn đề
+    delete headers['x-forwarded-host'];
+    delete headers['x-forwarded-proto'];
+    delete headers['x-forwarded-for'];
 
     const options = {
       hostname: INTERNAL_HOST,
@@ -81,12 +111,17 @@ function startProxy() {
     };
 
     const proxyReq = http.request(options, (proxyRes) => {
+      console.log(`[wrapper] <- ${proxyRes.statusCode} ${req.method} ${req.url}`);
       res.writeHead(proxyRes.statusCode, proxyRes.headers);
       proxyRes.pipe(res);
+      proxyRes.on('error', (err) => {
+        console.error('[wrapper] Response stream error:', err.message);
+        res.destroy();
+      });
     });
 
     proxyReq.on('error', (err) => {
-      console.error('[wrapper] Proxy error:', err.message);
+      console.error(`[wrapper] Proxy error on ${req.method} ${req.url}:`, err.message);
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'text/plain' });
         res.end('Bad gateway: ' + err.message);
@@ -97,10 +132,15 @@ function startProxy() {
 
     // Cleanup khi client disconnect (quan trọng cho SSE)
     req.on('close', () => {
-      proxyReq.destroy();
+      if (!proxyReq.destroyed) proxyReq.destroy();
     });
 
-    req.pipe(proxyReq);
+    // Chỉ pipe body nếu là method có body
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      req.pipe(proxyReq);
+    } else {
+      proxyReq.end();
+    }
   });
 
   // Hỗ trợ WebSocket upgrade nếu có
