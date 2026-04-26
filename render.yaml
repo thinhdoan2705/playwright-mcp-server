@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: playwright-mcp
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free 
+    region: singapore  
+    envVars:
+      - key: NODE_ENV
+        value: production
+    healthCheckPath: /
